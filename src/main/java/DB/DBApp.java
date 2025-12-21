@@ -24,6 +24,8 @@ public class DBApp {
 
     public static final String DB_DIRECTORY_PROPERTY = "smpl.db.dir";
 
+    private final Hashtable<String, Table> tableCache = new Hashtable<>();
+
     public DBApp() {
         String configuredDirectory = System.getProperty(DB_DIRECTORY_PROPERTY, "src/main/resources");
         selectedDBName = configuredDirectory;
@@ -80,6 +82,7 @@ public class DBApp {
             Table table = new Table(tableName, strClusteringKeyColumn, htblColNameType,
                     htblColNameMin, htblColNameMax);
             repository().save(tableName, table);
+            tableCache.put(tableName, table);
             config.registerTable(tableName);
             System.out.println("The table \"" + tableName + "\" has been added to the database \""
                     + selectedDBName + "\"");
@@ -114,17 +117,26 @@ public class DBApp {
             throw new DBAppException("The table \"" + tableName + "\" does not exist in the database \""
                     + selectedDBName + "\"");
         }
-        Table table = getTable(tableName);
-        table.createIndex(tableName, strarrColName);
-        repository().save(tableName, table);
+        Table table = loadTable(tableName);
+        try {
+            table.createIndex(tableName, strarrColName);
+            repository().save(tableName, table);
+        } catch (RuntimeException | IOException | ClassNotFoundException | ParseException e) {
+            tableCache.remove(tableName);
+            throw e;
+        }
     }
 
     public void serilizeTable(String strTableName, Table table) throws IOException, ClassNotFoundException {
-        repository().save(strTableName.toLowerCase(), table);
+        String tableName = strTableName.toLowerCase();
+        repository().save(tableName, table);
+        tableCache.put(tableName, table);
     }
 
     public void serializeTable(String strTableName, Table table) throws IOException {
-        repository().save(strTableName.toLowerCase(), table);
+        String tableName = strTableName.toLowerCase();
+        repository().save(tableName, table);
+        tableCache.put(tableName, table);
     }
 
     public void insertIntoTable(String strTableName, Hashtable<String, Object> htblColNameValue)
@@ -132,10 +144,11 @@ public class DBApp {
         String tableName = strTableName.toLowerCase();
         requireTable(tableName);
         try {
-            Table table = getTable(tableName);
+            Table table = loadTable(tableName);
             table.insertIntoTable(tableName, htblColNameValue);
             repository().save(tableName, table);
         } catch (IOException | ClassNotFoundException | ParseException | CloneNotSupportedException e) {
+            tableCache.remove(tableName);
             throw new DBAppException("Insert failed: " + e.getMessage());
         }
     }
@@ -150,10 +163,11 @@ public class DBApp {
         String tableName = strTableName.toLowerCase();
         requireTable(tableName);
         try {
-            Table table = getTable(tableName);
+            Table table = loadTable(tableName);
             table.updateTable(tableName, strClusteringKeyValue, htblColNameValue);
             repository().save(tableName, table);
         } catch (IOException | ClassNotFoundException | CloneNotSupportedException e) {
+            tableCache.remove(tableName);
             throw new DBAppException("Update failed: " + e.getMessage());
         }
     }
@@ -163,10 +177,11 @@ public class DBApp {
         String tableName = strTableName.toLowerCase();
         requireTable(tableName);
         try {
-            Table table = getTable(tableName);
+            Table table = loadTable(tableName);
             table.deleteFromTable(tableName, htblColNameValue);
             repository().save(tableName, table);
         } catch (IOException | ClassNotFoundException | ParseException | CloneNotSupportedException e) {
+            tableCache.remove(tableName);
             throw new DBAppException("Delete failed: " + e.getMessage());
         }
     }
@@ -178,7 +193,7 @@ public class DBApp {
         String tableName = arrSQLTerms[0]._strTableName.toLowerCase();
         requireTable(tableName);
         try {
-            Table table = getTable(tableName);
+            Table table = loadTable(tableName);
             return table.selectFromTable(tableName, arrSQLTerms, strarrOperators).iterator();
         } catch (IOException | ClassNotFoundException | ParseException e) {
             throw new DBAppException("Select failed: " + e.getMessage());
@@ -188,7 +203,7 @@ public class DBApp {
     public String printTable(String strTableName) throws IOException, DBAppException {
         String tableName = strTableName.toLowerCase();
         requireTable(tableName);
-        Table table = getTable(tableName);
+        Table table = loadTable(tableName);
         return table.toString();
     }
 
@@ -197,7 +212,17 @@ public class DBApp {
     }
 
     public int getTableLength(String tableName) throws DBAppException {
-        return getTable(tableName).getSize();
+        return loadTable(tableName).getSize();
+    }
+
+    private Table loadTable(String tableName) throws DBAppException {
+        String key = tableName.toLowerCase();
+        Table table = tableCache.get(key);
+        if (table == null) {
+            table = getTable(key);
+            tableCache.put(key, table);
+        }
+        return table;
     }
 
     public static Table getTable(String tableName) throws DBAppException {

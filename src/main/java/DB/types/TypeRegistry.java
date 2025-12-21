@@ -170,29 +170,30 @@ public final class TypeRegistry {
     }
 
     private static String midpointString(String start, String end) {
-        int n = Math.min(start.length(), end.length());
-        if (n == 0) {
+        if (start.compareTo(end) >= 0) {
             return start;
         }
-        int[] digits = new int[n + 1];
-        for (int i = 0; i < n; i++) {
-            digits[i + 1] = (start.charAt(i) - 'a') + (end.charAt(i) - 'a');
+        int prefix = 0;
+        int common = Math.min(start.length(), end.length());
+        while (prefix < common && start.charAt(prefix) == end.charAt(prefix)) {
+            prefix++;
         }
-        for (int i = n; i >= 1; i--) {
-            digits[i - 1] += digits[i] / 26;
-            digits[i] %= 26;
-        }
-        for (int i = 0; i <= n; i++) {
-            if ((digits[i] & 1) != 0 && i + 1 <= n) {
-                digits[i + 1] += 26;
+        if (prefix == start.length()) {
+            if (end.length() > prefix + 1) {
+                return end.substring(0, end.length() - 1);
             }
-            digits[i] /= 2;
+            char next = end.charAt(prefix);
+            if (next == 0) {
+                return start;
+            }
+            return start + String.valueOf((char) (next / 2));
         }
-        StringBuilder mid = new StringBuilder(n);
-        for (int i = 1; i <= n; i++) {
-            mid.append((char) (digits[i] + 'a'));
+        char low = start.charAt(prefix);
+        char high = end.charAt(prefix);
+        if (high - low > 1) {
+            return start.substring(0, prefix) + (char) ((low + high) / 2);
         }
-        return mid.toString();
+        return start + "耀";
     }
 
     public static String sqlMinValue(String sqlType) {
