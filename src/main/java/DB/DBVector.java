@@ -4,6 +4,16 @@ import java.io.Serializable;
 import java.util.Vector;
 
 public class DBVector<T> extends Vector<T> implements Cloneable, Serializable {
+    private static final long serialVersionUID = 1L;
+
+    public DBVector() {
+        super();
+    }
+
+    public DBVector(java.util.Collection<? extends T> collection) {
+        super(collection);
+    }
+
     public Object clone() {
         return super.clone();
     }

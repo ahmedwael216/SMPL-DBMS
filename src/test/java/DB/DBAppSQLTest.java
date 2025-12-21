@@ -11,18 +11,25 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Hashtable;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class DBAppSQLTest {
     static DBApp DbApp;
+    static Path testDbDir;
     static Hashtable<String, String> htblColNameType;
     static Hashtable<String, String> min;
     static Hashtable<String, String> max;
 
     @BeforeAll
-    static void setUp() {
+    static void setUp() throws IOException {
+        testDbDir = Files.createTempDirectory("smpl-test-");
+        System.setProperty(DBApp.DB_DIRECTORY_PROPERTY, testDbDir.toString());
         DbApp = new DBApp();
 
 //        htblColNameType = new Hashtable<>();
@@ -42,6 +49,14 @@ class DBAppSQLTest {
 //        max.put("name", "zzzzzzzzzzzzz");
 //        max.put("gpa", "4.0");
 //        max.put("birthday", "2023-04-30");
+    }
+
+    @AfterAll
+    static void tearDown() throws IOException {
+        System.clearProperty(DBApp.DB_DIRECTORY_PROPERTY);
+        try (Stream<Path> paths = Files.walk(testDbDir)) {
+            paths.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(java.io.File::delete);
+        }
     }
 
     @Test
