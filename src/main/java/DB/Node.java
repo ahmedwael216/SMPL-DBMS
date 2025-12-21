@@ -1,18 +1,19 @@
 package DB;
 
 import java.io.Serializable;
-import java.util.ArrayList;
 import java.util.HashSet;
 
 public class Node<T> implements Serializable {
+    private static final long serialVersionUID = 2L;
     private Node<T>[] children;
-    private DimRange xRange;
-    private DimRange yRange;
-    private DimRange zRange;
-    private static int maxCapacity;
+    private final DimRange xRange;
+    private final DimRange yRange;
+    private final DimRange zRange;
+    private final int maxCapacity;
     DBVector<Point3D<T>> points;
 
-    public Node(Comparable minX, Comparable minY, Comparable minZ, Comparable maxX, Comparable maxY, Comparable maxZ) {
+    public Node(Comparable<?> minX, Comparable<?> minY, Comparable<?> minZ,
+                Comparable<?> maxX, Comparable<?> maxY, Comparable<?> maxZ) {
         this.xRange = new DimRange(minX, maxX);
         this.yRange = new DimRange(minY, maxY);
         this.zRange = new DimRange(minZ, maxZ);
@@ -36,194 +37,234 @@ public class Node<T> implements Serializable {
         return this.zRange;
     }
 
+    public boolean isLeaf() {
+        return children == null;
+    }
 
     public void insert(Point3D<T> point, int pageNumber) throws DBAppException {
-        if (children == null) {  // this is a leaf
-            if (!this.xRange.inRange(point.getXDim()) || !this.yRange.inRange(point.getYDim()) || !this.zRange.inRange(point.getZDim()))
-                throw new DBAppException("The inserted point is out of valid range, the point: " + point.toString());
+        if (!inRange(point)) {
+            throw new DBAppException("The inserted point is out of valid range, the point: " + point);
+        }
+        if (children == null) {
             int index = points.indexOf(point);
             if (index != -1) {
                 points.get(index).addReference(pageNumber);
                 return;
             }
-            points.add(point);
             point.addReference(pageNumber);
+            points.add(point);
             if (points.size() > maxCapacity) {
                 split();
             }
             return;
         }
-        // search for the node to insert in
-
-        for (int i = 0; i < children.length; i++) {
-            if (children[i].inRange(point)) {
-                children[i].insert(point, pageNumber);
+        for (Node<T> child : children) {
+            if (child.inRange(point)) {
+                child.insert(point, pageNumber);
                 return;
             }
         }
-
-        throw new DBAppException("The inserted point is out of valid range, the point: " + point.toString());
+        throw new DBAppException("The inserted point is out of valid range, the point: " + point);
     }
 
-
     private void split() {
-        DimRange[] newRangeX = xRange.split(), newRangeY = yRange.split(), newRangeZ = zRange.split();
+        DimRange[] newRangeX = xRange.split();
+        DimRange[] newRangeY = yRange.split();
+        DimRange[] newRangeZ = zRange.split();
 
-        children = new Node[8];
+        @SuppressWarnings("unchecked")
+        Node<T>[] newChildren = new Node[8];
+        children = newChildren;
         for (int i = 0; i < 8; i++) {
-            children[i] = new Node<>(newRangeX[(i >> 2) & 1].getMin(), newRangeY[(i >> 1) & 1].getMin(), newRangeZ[i & 1].getMin(), newRangeX[(i >> 2) & 1].getMax(), newRangeY[(i >> 1) & 1].getMax(), newRangeZ[i & 1].getMax());
+            int bx = (i >> 2) & 1;
+            int by = (i >> 1) & 1;
+            int bz = i & 1;
+            children[i] = new Node<>(
+                    newRangeX[bx].getMin(), newRangeY[by].getMin(), newRangeZ[bz].getMin(),
+                    newRangeX[bx].getMax(), newRangeY[by].getMax(), newRangeZ[bz].getMax());
         }
         for (Point3D<T> point : this.points) {
-            for (int i = 0; i < 8; i++) {
-                if (children[i].inRange(point)) {
-                    children[i].points.add(point);
+            for (Node<T> child : children) {
+                if (child.inRange(point)) {
+                    child.points.add(point);
                     break;
                 }
             }
         }
-
         this.points.clear();
     }
 
-    public DBVector<Integer> search(DimRange x, DimRange y, DimRange z, boolean includeXL, boolean includeYL, boolean includeZL, boolean includeXR, boolean includeYR, boolean includeZR) {
-        HashSet<Integer> temp = new HashSet<>(searchHelper(x, y, z, includeXL, includeYL, includeZL, includeXR, includeYR, includeZR));
-        DBVector<Integer> res = new DBVector<>();
-        res.addAll(temp);
-        return res;
+    public DBVector<Integer> search(DimRange x, DimRange y, DimRange z,
+                                    boolean includeXL, boolean includeYL, boolean includeZL,
+                                    boolean includeXR, boolean includeYR, boolean includeZR) {
+        HashSet<Integer> unique = new HashSet<>(
+                searchHelper(x, y, z, includeXL, includeYL, includeZL, includeXR, includeYR, includeZR));
+        DBVector<Integer> result = new DBVector<>();
+        result.addAll(unique);
+        return result;
     }
 
-    private DBVector<Integer> searchHelper(DimRange x, DimRange y, DimRange z, boolean includeXL, boolean includeYL, boolean includeZL, boolean includeXR, boolean includeYR, boolean includeZR) {
+    private DBVector<Integer> searchHelper(DimRange x, DimRange y, DimRange z,
+                                           boolean includeXL, boolean includeYL, boolean includeZL,
+                                           boolean includeXR, boolean includeYR, boolean includeZR) {
+        DBVector<Integer> result = new DBVector<>();
         if (children == null) {
-            DBVector<Integer> result = new DBVector<>();
             for (Point3D<T> point : points) {
-                if (x.inRange(point.getXDim()) && y.inRange(point.getYDim()) && z.inRange(point.getZDim())) {
+                if (x.inRange(asComparable(point.getXDim()))
+                        && y.inRange(asComparable(point.getYDim()))
+                        && z.inRange(asComparable(point.getZDim()))) {
                     result.addAll(point.getReferences());
                 }
             }
             return result;
         }
-
-        DBVector<Integer> result = new DBVector<>();
-        for (int i = 0; i < children.length; i++) {
-            if (xRange.intersect(x, includeXL, includeXR) && yRange.intersect(y, includeYL, includeYR) && zRange.intersect(z, includeZL, includeZR)) {
-                result.addAll(children[i].search(x, y, z, includeXL, includeYL, includeZL, includeXR, includeYR, includeZR));
+        for (Node<T> child : children) {
+            if (child.xRange.intersect(x, includeXL, includeXR)
+                    && child.yRange.intersect(y, includeYL, includeYR)
+                    && child.zRange.intersect(z, includeZL, includeZR)) {
+                result.addAll(child.searchHelper(x, y, z, includeXL, includeYL, includeZL,
+                        includeXR, includeYR, includeZR));
             }
         }
-
         return result;
     }
 
-    public void delete(Point3D<T> point, boolean deleteSingle, int pageNumber) throws DBAppException {
-        Node<T> leaf = getLeaf(point);
-
-        if (leaf == null) {
-            throw new DBAppException("The point is out of valid range, the point: " + point.toString());
-        }
-        System.out.println(point);
-        for (Point3D<T> p : leaf.points) {
-            System.out.println(p + " " + p.getReferences().size());
-        }
-        int index = leaf.points.indexOf(point);
-        if (index == -1) {
-            throw new DBAppException("The point to be deleted is not found");
-        }
-        System.out.println("deleted");
-        for (int i = 0; i < leaf.points.size(); i++) {
-            Point3D<T> p = leaf.points.get(i);
-            if (p.getXDim().equals(point.getXDim()) && p.getYDim().equals(point.getYDim()) && p.getZDim().equals(point.getZDim())) {
-                System.out.println("sure");
-                if (deleteSingle) {
-                    p.removeReference(pageNumber);
-                    if (p.getReferences().size() == 0) {
-                        leaf.points.remove(i);
-                        i--;
-                    }
-                } else {
-                    leaf.points.remove(i);
-                    i--;
-                }
-
-                if (children == null)
-                    continue;
-
-                boolean emptyChildren = true;
-                for (Node<T> child : children) {
-                    if (child.children != null) {
-                        emptyChildren = false;
-                        break;
-                    }
-                    if (child.points.size() != 0) {
-                        emptyChildren = false;
-                        break;
-                    }
-                }
-
-                if (emptyChildren)
-                    children = null;
-
-                return;
-            }
-        }
-
+    @SuppressWarnings("unchecked")
+    private Comparable<Object> asComparable(Comparable<?> value) {
+        return (Comparable<Object>) value;
     }
 
-    private Node<T> getLeaf(Point3D<T> point) throws DBAppException {
-        if (children == null) {
-            return this;
+    public void delete(Point3D<T> point, boolean deleteSingle, int pageNumber) throws DBAppException {
+        if (!inRange(point)) {
+            throw new DBAppException("The point is out of valid range, the point: " + point);
         }
+        if (!deleteRecursive(point, deleteSingle, pageNumber)) {
+            throw new DBAppException("The point to be deleted is not found");
+        }
+    }
 
-        for (int i = 0; i < children.length; i++) {
-            if (children[i].inRange(point)) {
-                return children[i].getLeaf(point);
+    private boolean deleteRecursive(Point3D<T> point, boolean deleteSingle, int pageNumber) {
+        if (children == null) {
+            int index = points.indexOf(point);
+            if (index < 0) {
+                return false;
+            }
+            Point3D<T> stored = points.get(index);
+            if (deleteSingle) {
+                stored.removeReference(pageNumber);
+                if (stored.getReferences().isEmpty()) {
+                    points.remove(index);
+                }
+            } else {
+                points.remove(index);
+            }
+            return true;
+        }
+        for (Node<T> child : children) {
+            if (child.inRange(point)) {
+                boolean removed = child.deleteRecursive(point, deleteSingle, pageNumber);
+                if (removed && allChildrenEmpty()) {
+                    children = null;
+                }
+                return removed;
+            }
+        }
+        return false;
+    }
+
+    private boolean allChildrenEmpty() {
+        if (children == null) {
+            return true;
+        }
+        for (Node<T> child : children) {
+            if (child.children != null || !child.points.isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private Node<T> getLeaf(Point3D<T> point) {
+        if (children == null) {
+            return inRange(point) ? this : null;
+        }
+        if (!inRange(point)) {
+            return null;
+        }
+        for (Node<T> child : children) {
+            if (child.inRange(point)) {
+                return child.getLeaf(point);
             }
         }
         return null;
     }
 
-    public DBVector<Integer> searchPoint(Point3D p) {
+    public DBVector<Integer> searchPoint(Point3D<?> point) {
+        DBVector<Integer> result = new DBVector<>();
         if (children == null) {
-            DBVector<Integer> result = new DBVector<>();
-            for (Point3D<T> point : points) {
-                if (point.getXDim().equals(p.getXDim()) && point.getYDim().equals(p.getYDim()) && point.getZDim().equals(p.getZDim())) {
-                    result.addAll(point.getReferences());
-                }
-            }
-            return result;
-        } else {
-            DBVector<Integer> result = new DBVector<>();
-            for (int i = 0; i < children.length; i++) {
-                if (children[i].inRange(p)) {
-                    result.addAll(children[i].searchPoint(p));
+            for (Point3D<T> stored : points) {
+                if (stored.equals(point)) {
+                    result.addAll(stored.getReferences());
                 }
             }
             return result;
         }
+        for (Node<T> child : children) {
+            if (child.inRange((Point3D) point)) {
+                result.addAll(child.searchPoint(point));
+            }
+        }
+        return result;
     }
 
     public void update(Point3D<T> point, int pageNumber) throws DBAppException {
-        Node<T> leaf = getLeaf(point);
-
-        if (leaf == null) {
-            throw new DBAppException("The point is out of valid range, the point: " + point.toString());
+        if (!inRange(point)) {
+            throw new DBAppException("The point is out of valid range, the point: " + point);
         }
-
-        if (!leaf.points.contains(point)) {
-            leaf.points.add(point);
+        Node<T> leaf = getLeaf(point);
+        if (leaf == null) {
+            throw new DBAppException("The point is out of valid range, the point: " + point);
+        }
+        int index = leaf.points.indexOf(point);
+        if (index >= 0) {
+            leaf.points.get(index).addReference(pageNumber);
             return;
         }
-
-        // else the point is already in the leaf so adding the refrence.
-        for (int i = 0; i < leaf.points.size(); i++) {
-            Point3D<T> p = leaf.points.get(i);
-            if (p.getXDim().equals(point.getXDim()) && p.getYDim().equals(point.getYDim()) && p.getZDim().equals(point.getZDim())) {
-                p.addReference(pageNumber);
-                return;
-            }
+        point.addReference(pageNumber);
+        leaf.points.add(point);
+        if (leaf.points.size() > maxCapacity) {
+            leaf.split();
         }
-
-        throw new DBAppException("The point to be updated is not found");
     }
 
+    public void shiftReferencesAfterDeletion(int deletedPageIndex) {
+        for (Point3D<T> point : points) {
+            point.shiftReferencesAfterDeletion(deletedPageIndex);
+        }
+        if (children != null) {
+            for (Node<T> child : children) {
+                child.shiftReferencesAfterDeletion(deletedPageIndex);
+            }
+        }
+    }
+
+    private boolean inRange(Point3D<?> point) {
+        return xRange.inRange(asComparable(point.getXDim()))
+                && yRange.inRange(asComparable(point.getYDim()))
+                && zRange.inRange(asComparable(point.getZDim()));
+    }
+
+    public void printComplete() {
+        System.out.println(this);
+        if (children == null) {
+            return;
+        }
+        for (Node<T> child : children) {
+            child.printComplete();
+        }
+    }
+
+    @Override
     public String toString() {
         return "Node{" +
                 "xRange=" + xRange +
@@ -232,22 +273,4 @@ public class Node<T> implements Serializable {
                 ", points=" + points +
                 '}';
     }
-
-    private boolean inRange(Point3D point) {
-        return xRange.inRange(point.getXDim()) && yRange.inRange(point.getYDim()) && zRange.inRange(point.getZDim());
-    }
-
-    public void printComplete() {
-        if (this != null)
-            System.out.println(this.toString());
-        if (children == null) {
-            return;
-        }
-
-        for (int i = 0; i < children.length; i++) {
-            children[i].printComplete();
-        }
-
-    }
-
 }

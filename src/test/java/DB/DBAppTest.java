@@ -11,18 +11,25 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Hashtable;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class DBAppTest {
     static DBApp DbApp;
+    static Path testDbDir;
     static Hashtable<String, String> htblColNameType;
     static Hashtable<String, String> min;
     static Hashtable<String, String> max;
 
     @BeforeAll
-    static void setUp() {
+    static void setUp() throws IOException {
+        testDbDir = Files.createTempDirectory("smpl-test-");
+        System.setProperty(DBApp.DB_DIRECTORY_PROPERTY, testDbDir.toString());
         DbApp = new DBApp();
 
         htblColNameType = new Hashtable<>();
@@ -42,6 +49,14 @@ class DBAppTest {
         max.put("name", "zzzzzzzzzzzzz");
         max.put("gpa", "4.0");
         max.put("birthday", "2023-04-30");
+    }
+
+    @AfterAll
+    static void tearDown() throws IOException {
+        System.clearProperty(DBApp.DB_DIRECTORY_PROPERTY);
+        try (Stream<Path> paths = Files.walk(testDbDir)) {
+            paths.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(java.io.File::delete);
+        }
     }
 
     @Test
@@ -624,8 +639,10 @@ class DBAppTest {
         htblColNameValue.put("gpa", 1.0);
         SimpleDateFormat formatter = new SimpleDateFormat("yyyy-MM-dd");
         htblColNameValue.put("birthday", formatter.parse("2000-01-01"));
-        DbApp.updateTable(strTableName, "4", htblColNameValue);
-        Point3D point = new Point3D(4, "Ahmed5", 1.0);
+        DbApp.updateTable(strTableName, "5", htblColNameValue);
+        table = DBApp.getTable(strTableName);
+        node = table.getTableIndices().get("id,name,gpa");
+        Point3D point = new Point3D(5, "Ahmed5", 1.0);
         DBVector<Integer> res = node.searchPoint(point);
         assertEquals(1, res.size());
     }

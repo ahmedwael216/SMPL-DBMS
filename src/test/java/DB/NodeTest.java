@@ -10,6 +10,7 @@ class NodeTest {
 
     @BeforeEach
     void setUp() {
+        DBApp.maxEntriesCountNode = 4;
         root = new Node<>(0,0,0,8,8,8);
     }
 
@@ -35,7 +36,7 @@ class NodeTest {
         root.insert(point, pageNumber);
 
         assertEquals(1, root.points.size());
-        assertEquals(2, point.getReferences().size());
+        assertEquals(1, point.getReferences().size());
     }
 
     @Test
@@ -217,15 +218,14 @@ class NodeTest {
         Point3D<Integer> point = new Point3D<>(1, 1, 1);
 
         root.insert(point, 1);
-        root.insert(point,2);
-        root.insert(point,2);
-        root.insert(point,3);
-//        root.update(point,false, 2, 5); // replace all occurrences of 2 with 5
+        root.insert(point, 2);
+        root.insert(point, 2);
+        root.insert(point, 3);
 
+        assertEquals(3, root.points.get(0).getReferences().size());
         assertTrue(root.points.get(0).getReferences().contains(1));
+        assertTrue(root.points.get(0).getReferences().contains(2));
         assertTrue(root.points.get(0).getReferences().contains(3));
-        assertFalse(root.points.get(0).getReferences().contains(2));
-        assertTrue(root.points.get(0).getReferences().contains(5));
     }
 
     @Test

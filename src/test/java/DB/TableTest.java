@@ -1,71 +1,67 @@
 package DB;
 
-import org.junit.jupiter.api.BeforeEach;
+import DB.storage.TableLayout;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.PrintWriter;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
-import java.util.*;
 import java.nio.file.Files;
-import java.nio.file.Paths;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.Hashtable;
+import java.util.List;
+import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TableTest {
-    @BeforeEach
-    void setUp() {
+    private static Path dbDir;
+    private static DBApp db;
 
+    @BeforeAll
+    static void setUp() throws IOException {
+        dbDir = Files.createTempDirectory("smpl-table-test-");
+        System.setProperty(DBApp.DB_DIRECTORY_PROPERTY, dbDir.toString());
+        db = new DBApp();
+    }
+
+    @AfterAll
+    static void tearDown() throws IOException {
+        System.clearProperty(DBApp.DB_DIRECTORY_PROPERTY);
+        try (Stream<Path> paths = Files.walk(dbDir)) {
+            paths.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(java.io.File::delete);
+        }
     }
 
     @Test
-    void testSetPageSize() throws IOException {
-        String configFilePath = "src/main/java/DB/config/";
-        if (Files.exists(Paths.get(configFilePath, "DBApp.config"))) {
-            configFilePath = Paths.get(configFilePath, "DBApp.config").toString();
-        } else if (Files.exists(Paths.get(configFilePath, "DBApp.properties"))) {
-            configFilePath = Paths.get(configFilePath, "DBApp.properties").toString();
-        } else {
-            fail("No config file found");
-        }
-
-        boolean foundSizeOfPage = false;
-        List<String> allLines = Files.readAllLines(Paths.get(configFilePath));
-        for (int i = 0; i < allLines.size(); i++) {
-            String line = allLines.get(i);
-            if (line.toLowerCase().contains("maximumnumberofrows")) {
-                foundSizeOfPage = true;
-                break;
-            }
-        }
-
-        if (!foundSizeOfPage) {
-            fail("No page size found in config file");
-        }
-
-        Files.write(Paths.get(configFilePath), allLines);
+    void testConfigHasPageSize() throws IOException {
+        Path configPath = new TableLayout(DBApp.currentDBFile).configFile().toPath();
+        assertTrue(Files.exists(configPath), "No config file found");
+        List<String> lines = Files.readAllLines(configPath);
+        assertTrue(lines.stream().anyMatch(line -> line.toLowerCase().contains("maximumnumberofrows")),
+                "No page size found in config file");
     }
 
     @Test
-    void testMetaDataFileExistanceForStudentTable() throws IOException, ClassNotFoundException, NoSuchMethodException, InvocationTargetException, InstantiationException, IllegalAccessException {
+    void testMetadataFileExistsForTable() throws IOException, DBAppException {
         String tableName = "Student";
-        Class cl = Class.forName(Table.class.getName());
-        Hashtable<String, String> htblColNameType = new Hashtable<>(), htblColNameMin = new Hashtable<>(),
-                htblColNameMax = new Hashtable<>();
+        Hashtable<String, String> types = new Hashtable<>();
+        types.put("id", "java.lang.Integer");
+        types.put("name", "java.lang.String");
+        Hashtable<String, String> min = new Hashtable<>();
+        min.put("id", "0");
+        min.put("name", "A");
+        Hashtable<String, String> max = new Hashtable<>();
+        max.put("id", "1000");
+        max.put("name", "zzzz");
 
-        DBApp db = new DBApp();
-        db.init();
-        Constructor con = cl.getConstructor(String.class, String.class, Hashtable.class, Hashtable.class,
-                Hashtable.class);
-        Object obj = con.newInstance(tableName, "id", htblColNameType, htblColNameType, htblColNameType);
-        String metaDataFilePath = DBApp.selectedDBName + "/" + tableName + "/Metadata.csv";
-        if (!Files.exists(Paths.get(metaDataFilePath))) {
-            fail("No metadata file found");
-        }
-
-        PrintWriter pw = new PrintWriter(metaDataFilePath);
-        pw.close();
+        Table table = new Table(tableName, "id", types, min, max);
+        Path metadataPath = new TableLayout(DBApp.currentDBFile).metadataFile(tableName).toPath();
+        assertTrue(Files.exists(metadataPath), "No metadata file found");
+        List<String> lines = Files.readAllLines(metadataPath);
+        assertEquals(3, lines.size());
+        assertEquals(tableName, table.getName());
     }
 }

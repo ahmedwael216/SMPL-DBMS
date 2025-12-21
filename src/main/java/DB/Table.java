@@ -1,113 +1,107 @@
 package DB;
 
-import com.opencsv.CSVWriter;
+import DB.config.ConfigStore;
+import DB.metadata.ColumnMetadata;
+import DB.metadata.MetadataTable;
+import DB.query.QueryExecutor;
+import DB.storage.PageStore;
+import DB.storage.TableLayout;
+import DB.types.TypeRegistry;
 
-import java.io.*;
+import java.io.File;
+import java.io.IOException;
 import java.text.ParseException;
-import java.text.SimpleDateFormat;
-import java.util.*;
+import java.util.HashMap;
+import java.util.Hashtable;
+import java.util.Map;
 
-public class Table implements Serializable {
-    private String name;
+public class Table implements java.io.Serializable {
+    private static final long serialVersionUID = 2L;
+
+    private final String name;
     public Record prototype;
     private int size;
 
     public String[] keys;
     public DBVector<Integer> test;
 
-    private HashMap<String, Node> tableIndices;
+    private final HashMap<String, Node> tableIndices;
+
+    private transient MetadataTable metadataCache;
 
     public Table(String strTableName,
                  String strClusteringKeyColumn,
                  Hashtable<String, String> htblColNameType,
                  Hashtable<String, String> htblColNameMin,
                  Hashtable<String, String> htblColNameMax)
-            throws DBAppException, RuntimeException, IOException {
+            throws DBAppException, IOException {
+
+        if (htblColNameType == null || htblColNameType.isEmpty()) {
+            throw new DBAppException("A table must have at least one column");
+        }
+        if (!htblColNameType.containsKey(strClusteringKeyColumn)) {
+            throw new DBAppException("Clustering key column '" + strClusteringKeyColumn + "' does not exist");
+        }
 
         this.name = strTableName;
-        keys = getKeys(htblColNameType, strClusteringKeyColumn);
-        String DBName = DBApp.selectedDBName;
+        this.keys = getKeys(htblColNameType, strClusteringKeyColumn);
         this.tableIndices = new HashMap<>();
-        test = new DBVector<>();
-        // Creating a Directory for the table
-        new File(DBName + "/" + name).mkdir();
+        this.test = new DBVector<>();
 
-        // Creating a Metadata file for the table
-        CSVWriter writer;
-        try {
-            File metadata = new File(DBName + "/" + name + "/" + "metadata.csv");
-            // create FileWriter object with file as parameter
-            FileWriter outputfile = new FileWriter(metadata);
-            // create CSVWriter object filewriter object as parameter
-            writer = new CSVWriter(outputfile);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
         for (Map.Entry<String, String> entry : htblColNameType.entrySet()) {
-            String key = entry.getKey();
-            String value = entry.getValue();
-            if (!checkTypes(value, htblColNameMin.get(key), htblColNameMax.get(key)))
-                throw new DBAppException("Invalid Value for column " + key);
-        }
-        writer.writeNext(new String[]{"TableName", "ColumnName", "ColumnType", "ClusteringKey", "IndexName",
-                "IndexType", "min", "max"});
-
-        // add the primary key column
-        writer.writeNext(
-                new String[]{strTableName, strClusteringKeyColumn, htblColNameType.get(strClusteringKeyColumn),
-                        "True", "null", "null", htblColNameMin.get(strClusteringKeyColumn),
-                        htblColNameMax.get(strClusteringKeyColumn)});
-
-        // add other columns
-        Set<String> allColumns = htblColNameType.keySet();
-        for (String columnName : allColumns) {
-            // skipping primary key (to not include it twice)
-            if (columnName.equals(strClusteringKeyColumn)) {
-                continue;
+            String column = entry.getKey();
+            String type = entry.getValue();
+            String min = htblColNameMin.get(column);
+            String max = htblColNameMax.get(column);
+            if (!TypeRegistry.isValid(type, min) || !TypeRegistry.isValid(type, max)) {
+                throw new DBAppException("Invalid Value for column " + column);
             }
-            writer.writeNext(new String[]{strTableName, columnName, htblColNameType.get(columnName),
-                    "False", "null", "null", htblColNameMin.get(columnName), htblColNameMax.get(columnName)});
         }
-        writer.close();
 
-        // prototype
-        try {
-            this.prototype = new Record(strClusteringKeyColumn, htblColNameType);
-
-        } catch (Exception e) {
-            System.out.println(e.getMessage());
+        TableLayout layout = layout();
+        File tableDir = layout.tableDirectory(name);
+        if (!tableDir.exists() && !tableDir.mkdirs()) {
+            throw new IOException("Could not create table directory: " + tableDir.getAbsolutePath());
         }
-        size = 0;
 
+        MetadataTable metadata = buildMetadata(strTableName, strClusteringKeyColumn,
+                htblColNameType, htblColNameMin, htblColNameMax);
+        metadata.save(layout.metadataFile(name));
+        this.metadataCache = metadata;
 
+        this.prototype = new Record(strClusteringKeyColumn, htblColNameType);
+        this.size = 0;
     }
 
-    private boolean checkValidType(String type, String val) {
-        if (type.toLowerCase().equals("java.lang.integer")) {
-            try {
-                Integer.parseInt(val);
-            } catch (Exception e) {
-                return false;
-            }
-        } else if (type.toLowerCase().equals("java.lang.double")) {
-            try {
-                Double.parseDouble(val);
-            } catch (Exception e) {
-                return false;
-            }
-        } else if (type.toLowerCase().equals("java.util.date")) {
-            try {
-                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd");
-                sdf.parse(val);
-            } catch (Exception e) {
-                return false;
-            }
+    private static MetadataTable buildMetadata(String tableName,
+                                               String clusteringKey,
+                                               Hashtable<String, String> types,
+                                               Hashtable<String, String> mins,
+                                               Hashtable<String, String> maxs) {
+        Map<String, String> normalizedTypes = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : types.entrySet()) {
+            normalizedTypes.put(entry.getKey(), TypeRegistry.normalize(entry.getValue()));
         }
-        return true;
+        return MetadataTable.fromSchema(tableName, clusteringKey, normalizedTypes, mins, maxs);
     }
 
-    private boolean checkTypes(String type, String minVal, String maxVal) {
-        return checkValidType(type, minVal) && checkValidType(type, maxVal);
+    private static TableLayout layout() {
+        File dbDir = DBApp.currentDBFile;
+        if (dbDir == null) {
+            dbDir = new File(DBApp.rootPath, DBApp.selectedDBName == null ? "src/main/resources" : DBApp.selectedDBName);
+        }
+        return new TableLayout(dbDir);
+    }
+
+    private PageStore pageStore() {
+        return new PageStore(layout());
+    }
+
+    private MetadataTable metadata() throws IOException {
+        if (metadataCache == null) {
+            metadataCache = MetadataTable.load(layout().metadataFile(name));
+        }
+        return metadataCache;
     }
 
     public int getSize() {
@@ -118,154 +112,79 @@ public class Table implements Serializable {
         return name;
     }
 
+    public String[] getKeys() {
+        return keys;
+    }
+
+    public Record getPrototype() {
+        return prototype;
+    }
+
     public HashMap<String, Node> getTableIndices() {
         return this.tableIndices;
     }
 
     public void addIndex(String indexCols, Node root) {
         test.add(1);
-//        root.printComplete();
         this.tableIndices.put(indexCols, root);
-        System.out.println(tableIndices.entrySet().size() + " entry set" + " " + name);
     }
 
-
     public String[] getMaxAndMinString(String columnName) throws IOException {
-        String DBName = DBApp.selectedDBName;
-        String csvFile = DBName + "/" + name + "/" + "metadata.csv";
-        BufferedReader br = new BufferedReader(new FileReader(csvFile));
-        String line = "";
-        String cvsSplitBy = ",";
-        boolean skipFirstLine = true;
-        while ((line = br.readLine()) != null) {
-            if (skipFirstLine) {
-                skipFirstLine = false;
-                continue;
-            }
-            String[] column = line.split(cvsSplitBy);
-            if (column[1].substring(1, column[1].length() - 1).equals(columnName)) {
-                return new String[]{column[6].substring(1, column[6].length() - 1),
-                        column[7].substring(1, column[7].length() - 1)};
-            }
-        }
-
-        return null;
+        return metadata().getMinMax(columnName);
     }
 
     public static Comparable[] getMinMaxType(String[] colMinMax, String className) throws ParseException {
-        Comparable min = colMinMax[0], max = colMinMax[1];
-
-        if (className.toLowerCase().equals("java.lang.integer")) {
-            min = Integer.parseInt(colMinMax[0]);
-            max = Integer.parseInt(colMinMax[1]);
-        } else if (className.toLowerCase().equals("java.lang.double")) {
-            min = Double.parseDouble(colMinMax[0]);
-            max = Double.parseDouble(colMinMax[1]);
-        } else if (className.toLowerCase().equals("java.lang.date")) {
-            SimpleDateFormat formatter = new SimpleDateFormat("yyyy-MM-dd");
-            min = formatter.parse(colMinMax[0]);
-            max = formatter.parse(colMinMax[1]);
-        }
-
-        return new Comparable[]{min, max};
+        return TypeRegistry.parseMinMax(className, colMinMax[0], colMinMax[1]);
     }
 
-    private String[] getKeys(Hashtable<String, String> keysTypes, String clusteringKey) throws IOException {
-        String[] res = new String[keysTypes.size()];
-        res[0] = clusteringKey;
+    private String[] getKeys(Hashtable<String, String> keysTypes, String clusteringKey) {
+        String[] result = new String[keysTypes.size()];
+        result[0] = clusteringKey;
         int i = 1;
         for (String key : keysTypes.keySet()) {
             if (!key.equals(clusteringKey)) {
-                res[i] = key;
-                i++;
+                result[i++] = key;
             }
         }
-        return res;
+        return result;
     }
 
-    // checker method to check if the inserted value in the valid range of the key
-
-    public String getKeyType(String key) {
-        String DBName = DBApp.selectedDBName;
-        String csvFile = DBName + "/" + name + "/" + "metadata.csv";
-        BufferedReader br = null;
-        String line = "";
-        String cvsSplitBy = ",";
-        boolean skipFirstLine = true;
-        try {
-            br = new BufferedReader(new FileReader(csvFile));
-            while ((line = br.readLine()) != null) {
-                if (skipFirstLine) {
-                    skipFirstLine = false;
-                    continue;
-                }
-                String[] column = line.split(cvsSplitBy);
-                if (column[1].substring(1, column[1].length() - 1).equals(key)) {
-                    return column[2].substring(1, column[2].length() - 1);
-                }
-            }
-        } catch (IOException e) {
-            e.printStackTrace();
-        }
-        return null;
+    public String getKeyType(String key) throws IOException {
+        return metadata().getColumnType(key);
     }
 
     public static Comparable[] getMinMaxComparable(String columnName, Table table)
-            throws IOException, ParseException, DBAppException {
+            throws IOException, DBAppException {
         String[] minAndMax = table.getMaxAndMinString(columnName);
-
+        if (minAndMax == null) {
+            throw new DBAppException("Column '" + columnName + "' does not exist");
+        }
         String className = table.getKeyType(columnName);
-
-        String minValStr = minAndMax[0], maxValStr = minAndMax[1];
-        Comparable minVal, maxVal;
-        // get the value of the min and the max
         try {
-            if (className.toLowerCase().equals("java.lang.integer")) {
-                minVal = Integer.parseInt(minValStr);
-                maxVal = Integer.parseInt(maxValStr);
-            } else if (className.toLowerCase().equals("java.util.date")) {
-                SimpleDateFormat formatter = new SimpleDateFormat("yyyy-MM-dd");
-                minVal = formatter.parse(minValStr);
-                maxVal = formatter.parse(maxValStr);
-            } else if (className.toLowerCase().equals("java.lang.double")) {
-                minVal = Double.parseDouble(minValStr);
-                maxVal = Double.parseDouble(maxValStr);
-            } else {
-                minVal = minValStr;
-                maxVal = maxValStr;
-            }
-        } catch (Exception e) {
+            return TypeRegistry.parseMinMax(className, minAndMax[0], minAndMax[1]);
+        } catch (RuntimeException e) {
             throw new DBAppException("Invalid Value for column " + columnName);
         }
-        return new Comparable[]{minVal, maxVal};
     }
 
-    private boolean checkValidity(String columnName, Comparable value)
-            throws ParseException, ClassNotFoundException, IOException, DBAppException {
-        // get the value of the min and the max
-        try {
-            Comparable[] minMax = getMinMaxComparable(columnName, this);
-            Comparable minVal = minMax[0], maxVal = minMax[1];
-            if (minVal.compareTo(value) > 0) {
-                return false;
-            }
-            if (maxVal.compareTo(value) < 0) {
-                return false;
-            }
-        } catch (Exception e) {
-            throw new DBAppException("Invalid value for column " + columnName);
+    private boolean checkValidity(String columnName, Comparable<?> value)
+            throws IOException, DBAppException {
+        if (value == null) {
+            return true;
         }
-        return true;
+        String type = getKeyType(columnName);
+        String[] minMax = getMaxAndMinString(columnName);
+        if (type == null || minMax == null) {
+            throw new DBAppException("Column '" + columnName + "' does not exist");
+        }
+        return TypeRegistry.withinRange(type, minMax[0], minMax[1], value);
     }
 
-    private boolean checkRecord(Record r) throws DBAppException {
-        for (int i = 0; i < r.getDBVector().size(); i++) {
-            try {
-                if (r.getItem(i) != null && !checkValidity(keys[i], (Comparable) r.getDBVector().get(i))) {
-                    return false;
-                }
-            } catch (ParseException | ClassNotFoundException | IOException e) {
-                e.printStackTrace();
+    private boolean checkRecord(Record record) throws DBAppException, IOException {
+        for (int i = 0; i < record.getDBVector().size(); i++) {
+            Object value = record.getItem(i);
+            if (value != null && !checkValidity(keys[i], (Comparable<?>) value)) {
+                return false;
             }
         }
         return true;
@@ -277,153 +196,127 @@ public class Table implements Serializable {
         for (int keyIndex = 0; keyIndex < keys.length; keyIndex++) {
             if (!htblColNameValue.containsKey(keys[keyIndex])) {
                 record.setItem(keyIndex, null);
-            } else
-                record.getDBVector().set(keyIndex, htblColNameValue.get(keys[keyIndex]));
+            } else {
+                Object value = htblColNameValue.get(keys[keyIndex]);
+                if (value != null && !(value instanceof java.io.Serializable)) {
+                    throw new DBAppException("Value for column " + keys[keyIndex] + " is not serializable");
+                }
+                record.setItem(keyIndex, (java.io.Serializable) value);
+            }
         }
         return record;
     }
 
     public void insertIntoTable(String strTableName, Hashtable<String, Object> htblColNameValue)
             throws DBAppException, IOException, ClassNotFoundException, CloneNotSupportedException, ParseException {
-
         String clusteringKey = keys[0];
         if (!htblColNameValue.containsKey(clusteringKey)) {
             throw new DBAppException("the clustering key must be inserterd");
         }
-
         Record record = getRecord(htblColNameValue);
-
         if (!checkRecord(record)) {
             throw new DBAppException("Please enter valid data");
         }
-        TablePersistence tablePersistence = new TablePersistence();
-        tablePersistence.insert(strTableName, record);
+        pageStore().insert(this, record);
         size++;
     }
 
     public void deleteFromTable(String strTableName, Hashtable<String, Object> htblColNameValue)
             throws DBAppException, IOException, ClassNotFoundException, ParseException, CloneNotSupportedException {
-
         Record record = getRecord(htblColNameValue);
-        TablePersistence tablePersistence = new TablePersistence();
-        size -= tablePersistence.delete(strTableName, record);
+        size -= pageStore().delete(this, record);
     }
 
-    public static void setNumberOfPagesForTable(String name, int x) {
-        Properties prop = new Properties();
-        String fileName = DBApp.currentDBFile + File.separator + "DBApp.config";
+    public static void setNumberOfPagesForTable(String name, int pages) {
         try {
-            FileInputStream is = new FileInputStream(fileName);
-            prop.load(is);
-            prop.setProperty(name + "TablePages", x + "");
-            FileOutputStream os = new FileOutputStream(fileName);
-            prop.store(os, null);
-        } catch (Exception e) {
-            e.printStackTrace();
+            new ConfigStore(configFile()).setTablePages(name, pages);
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not update config for table " + name, e);
         }
     }
 
-    private Comparable getValue(String val, String type) throws DBAppException {
-        if (!checkValidType(type, val))
-            throw new DBAppException("Invalid value for type " + type + " : " + val);
-
-        if (type.toLowerCase().equals("java.lang.integer")) {
-            return Integer.parseInt(val);
-        } else if (type.toLowerCase().equals("java.lang.double")) {
-            return Double.parseDouble(val);
-        } else if (type.toLowerCase().equals("java.util.date")) {
-            SimpleDateFormat formatter = new SimpleDateFormat("yyyy-MM-dd");
-            try {
-                return formatter.parse(val);
-            } catch (ParseException e) {
-                e.printStackTrace();
-            }
+    private static File configFile() {
+        if (DBApp.currentConfigFile != null) {
+            return DBApp.currentConfigFile;
         }
-        return val;
+        return layout().configFile();
+    }
+
+    private Comparable<?> typedValue(String value, String type) throws DBAppException {
+        if (!TypeRegistry.isValid(type, value)) {
+            throw new DBAppException("Invalid value for type " + type + " : " + value);
+        }
+        return TypeRegistry.parse(type, value);
     }
 
     public void updateTable(String strTableName, String clusteringKeyValue, Hashtable<String, Object> htblColNameValue)
             throws DBAppException, IOException, CloneNotSupportedException, ClassNotFoundException {
+        String primaryKeyType = getKeyType(keys[0]);
+        Comparable<?> pk = typedValue(clusteringKeyValue, primaryKeyType);
 
-        Record record = (Record) prototype.clone();
-        record.getDBVector().set(0, getValue(clusteringKeyValue, record.getDBVector().get(0).getClass().getName()));
-
-        for (int keyIndex = 1; keyIndex < keys.length; keyIndex++) {
-
-            record.getDBVector().set(keyIndex, htblColNameValue.get(keys[keyIndex]));
+        PageStore store = pageStore();
+        Record existing = store.findByPrimaryKey(name, pk);
+        if (existing == null) {
+            throw new DBAppException("Record not found!");
         }
 
-        if (!checkRecord(record)) {
+        Record updated = (Record) prototype.clone();
+        for (int i = 0; i < keys.length; i++) {
+            updated.setItem(i, existing.getItem(i));
+        }
+        for (int i = 1; i < keys.length; i++) {
+            if (htblColNameValue.containsKey(keys[i])) {
+                Object value = htblColNameValue.get(keys[i]);
+                if (value != null && !(value instanceof java.io.Serializable)) {
+                    throw new DBAppException("Value for column " + keys[i] + " is not serializable");
+                }
+                updated.setItem(i, (java.io.Serializable) value);
+            }
+        }
+        if (!checkRecord(updated)) {
             throw new DBAppException("Please enter valid data");
         }
-        TablePersistence tablePersistence = new TablePersistence();
-        tablePersistence.update(strTableName, record);
-
+        store.update(this, updated);
     }
 
     public static int getNumberOfPagesForTable(String name) {
-        Properties prop = new Properties();
-        String DBName = DBApp.selectedDBName;
-        String fileName = DBApp.currentDBFile + File.separator + "DBApp.config";
         try {
-            FileInputStream is = new FileInputStream(fileName);
-            prop.load(is);
-            // System.out.println(name+" "+prop.getProperty(name+"TablePages"));
-            return Integer.parseInt(prop.getProperty(name + "TablePages"));
-        } catch (Exception e) {
-            e.printStackTrace();
+            return new ConfigStore(configFile()).getTablePages(name);
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not read config for table " + name, e);
         }
-        return 0;
     }
 
     @Override
     public String toString() {
         try {
             return TablePersistence.printTable(this.name) + "\n size = " + size;
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        } catch (ClassNotFoundException e) {
+        } catch (IOException | ClassNotFoundException e) {
             throw new RuntimeException(e);
         }
     }
 
-
     public int[] getAllMaxValuesString() throws IOException {
-        String DBName = DBApp.selectedDBName;
-        String csvFile = DBName + "/" + name + "/" + "metadata.csv";
-        BufferedReader br = new BufferedReader(new FileReader(csvFile));
-        String line;
-        String cvsSplitBy = ",";
-        ArrayList<Integer> integerArrayList = new ArrayList<>();
-        boolean skipFirstLine = true;
-        while ((line = br.readLine()) != null) {
-            if (skipFirstLine) {
-                skipFirstLine = false;
-                continue;
-            }
-            String[] column = line.split(cvsSplitBy);
-            integerArrayList.add(column[7].length());
-        }
-        int[] max = new int[integerArrayList.size()];
-        for (int i = 0; i < integerArrayList.size(); i++) {
-            max[i] = integerArrayList.get(i);
+        java.util.List<ColumnMetadata> columns = metadata().getColumns();
+        int[] max = new int[columns.size()];
+        for (int i = 0; i < columns.size(); i++) {
+            max[i] = columns.get(i).getMax().length();
         }
         return max;
     }
 
     public static Node createRootNode(Table table, String[] strarrColName)
             throws IOException, ParseException, DBAppException {
-
         Comparable[] minMaxX = getMinMaxComparable(strarrColName[0], table);
         Comparable[] minMaxY = getMinMaxComparable(strarrColName[1], table);
         Comparable[] minMaxZ = getMinMaxComparable(strarrColName[2], table);
-
         return new Node(minMaxX[0], minMaxY[0], minMaxZ[0], minMaxX[1], minMaxY[1], minMaxZ[1]);
     }
 
-    public static Point3D createPoint(Table table, Record r, String[] strarrColName) {
-        int xIndex = -1, yIndex = -1, zIndex = -1;
-
+    public static Point3D createPoint(Table table, Record record, String[] strarrColName) {
+        int xIndex = -1;
+        int yIndex = -1;
+        int zIndex = -1;
         for (int i = 0; i < table.keys.length; i++) {
             if (table.keys[i].equals(strarrColName[0])) {
                 xIndex = i;
@@ -435,266 +328,81 @@ public class Table implements Serializable {
                 zIndex = i;
             }
         }
-
-        Comparable x = (Comparable) r.getDBVector().get(xIndex);
-        Comparable y = (Comparable) r.getDBVector().get(yIndex);
-        Comparable z = (Comparable) r.getDBVector().get(zIndex);
-
-        return new Point3D(x, y, z);
-
+        Comparable<?> x = (Comparable<?>) record.getItem(xIndex);
+        Comparable<?> y = (Comparable<?>) record.getItem(yIndex);
+        Comparable<?> z = (Comparable<?>) record.getItem(zIndex);
+        return new Point3D<>(x, y, z);
     }
 
     public Node insertLinearIntoIndex(String strTableName, String[] strarrColName)
             throws IOException, ClassNotFoundException, DBAppException, ParseException {
-        Table table = DBApp.getTable(strTableName);
-
-        if (table == null) {
-            throw new DBAppException("Table not found!");
-        }
-
-        if (table.getTableIndices() != null) {
-            for (Map.Entry<String, Node> m : table.getTableIndices().entrySet()) {
-                String[] indexCol = m.getKey().split(",");
-                for (String s : indexCol) {
-                    for (String t : strarrColName) {
-                        if (s.equals(t))
-                            throw new DBAppException("One column or more already have an index!");
+        for (Map.Entry<String, Node> entry : this.tableIndices.entrySet()) {
+            String[] indexCols = entry.getKey().split(",");
+            for (String existing : indexCols) {
+                for (String requested : strarrColName) {
+                    if (existing.equals(requested)) {
+                        throw new DBAppException("One column or more already have an index!");
                     }
                 }
-
             }
         }
-
-        return createRootNode(table, strarrColName);
-
-
+        return createRootNode(this, strarrColName);
     }
 
-    public void createIndex(String strTableName,
-                            String[] strarrColName) throws DBAppException, IOException, ClassNotFoundException, ParseException {
+    public void createIndex(String strTableName, String[] strarrColName)
+            throws DBAppException, IOException, ClassNotFoundException, ParseException {
+        if (strarrColName.length != 3) {
+            throw new DBAppException("There must be three columns in order to create the index.");
+        }
+        for (String column : strarrColName) {
+            if (getKeyType(column) == null) {
+                throw new DBAppException("Column '" + column + "' does not exist");
+            }
+        }
         Node root = insertLinearIntoIndex(strTableName, strarrColName);
-        Table table = this;
-        int n = Table.getNumberOfPagesForTable(strTableName);
-        for (int i = 0; i < n; i++) {
-            TablePersistence tp = new TablePersistence();
-            Page p = tp.deserialize(i, strTableName);
-            DBVector<Record> records = p.getRecords();
-            for (Record r : records) {
-                Point3D point = createPoint(table, r, strarrColName);
-                root.insert(point, i);
+        PageStore store = pageStore();
+        int pageCount = store.pageCount(name);
+        for (int pageIndex = 0; pageIndex < pageCount; pageIndex++) {
+            Page page = store.deserialize(name, pageIndex);
+            for (Record record : page.getRecords()) {
+                Point3D<?> point = createPoint(this, record, strarrColName);
+                root.insert(point, pageIndex);
             }
-            tp.serialize(p, strTableName, i);
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append(strarrColName[0]);
-        for (int i = 1; i < strarrColName.length; i++) {
-            sb.append("," + strarrColName[i]);
-        }
-        System.out.println(sb.toString());
-        table.addIndex(sb.toString(), root);
-        System.out.println("hi " + table.name + " " + table.getTableIndices().size());
-
+        String indexKey = String.join(",", strarrColName);
+        tableIndices.put(indexKey, root);
+        test.add(1);
     }
 
-
-    public DBVector<Record> selectFromTable(String strTableName, SQLTerm[] arrSQLTerms, String[] strarrOperators) throws DBAppException, IOException, ParseException, ClassNotFoundException, CloneNotSupportedException {
-        rearrangeQueries3(arrSQLTerms, strarrOperators);
-        return selectHelper(strTableName, arrSQLTerms, strarrOperators, 0);
-
+    public DBVector<Record> selectFromTable(String strTableName, SQLTerm[] arrSQLTerms, String[] strarrOperators)
+            throws DBAppException, IOException, ParseException, ClassNotFoundException {
+        return new QueryExecutor(this, layout()).execute(arrSQLTerms, strarrOperators);
     }
 
-    public DBVector<Record> selectHelper(String strTableName, SQLTerm[] arrSQLTerms, String[] strarrOperators, int x) throws IOException, ClassNotFoundException, CloneNotSupportedException, DBAppException, ParseException {
-        if (x == strarrOperators.length)
-            return null;
-        Node indexRoot = useOctree(new SQLTerm[]{arrSQLTerms[x], arrSQLTerms[x + 1], arrSQLTerms[x + 2]}, new String[]{strarrOperators[x], strarrOperators[x + 1]});
-        if (indexRoot != null) {
-            return handleOperators(OctTreeIndexSearch.Search(new SQLTerm[]{arrSQLTerms[x], arrSQLTerms[x + 1], arrSQLTerms[x + 2]}, this.keys, indexRoot),
-                    selectHelper(strTableName, arrSQLTerms, strarrOperators, x + 3)
-                    , strarrOperators[x]);
-        } else if (arrSQLTerms[x]._strColumnName.equals(keys[0])) {
-            return handleOperators(ClusteringKeySearch.Search(arrSQLTerms[0], this.keys, this.prototype),
-                    selectHelper(strTableName, arrSQLTerms, strarrOperators, x + 1)
-                    , strarrOperators[x]);
-        } else {
-            return handleOperators(LinearSearch.Search(arrSQLTerms[0], this.keys),
-                    selectHelper(strTableName, arrSQLTerms, strarrOperators, x + 1)
-                    , strarrOperators[x]);
-        }
-    }
-
-    public Node useOctree(SQLTerm[] queries, String[] operators) {
-
-        for (Map.Entry<String, Node> m : this.getTableIndices().entrySet()) {
-            String[] indexCols = m.getKey().split(",");
-            Node root = m.getValue();
-
-            HashSet<String> hs = new HashSet<>();
-            hs.add(indexCols[0]);
-            hs.add(indexCols[1]);
-            hs.add(indexCols[2]);
-
-            if (operators[0].equals("AND") && operators[1].equals("AND")) {
-                hs.remove(queries[0]._strColumnName);
-                hs.remove(queries[1]._strColumnName);
-                hs.remove(queries[2]._strColumnName);
+    public static DBVector<Record> and(DBVector<Record> firstSet, DBVector<Record> secondSet) {
+        java.util.HashSet<Record> firstLookup = new java.util.HashSet<>(firstSet);
+        DBVector<Record> result = new DBVector<>();
+        for (Record record : secondSet) {
+            if (firstLookup.contains(record) && !result.contains(record)) {
+                result.add(record);
             }
-
-            if (hs.size() == 0)
-                return root;
         }
-
-        return null;
-    }
-
-    public DBVector<Record> handleOperators(DBVector<Record> FirstSet, DBVector<Record> SecondSet, String operator) {
-        if (SecondSet == null) return FirstSet;
-        switch (operator) {
-            case "AND":
-                return Table.and(FirstSet, SecondSet);
-            case "OR":
-                return Table.or(FirstSet, SecondSet);
-            case "XOR":
-                return Table.xor(FirstSet, SecondSet);
-            default:
-                return null;
-        }
-    }
-
-    public static DBVector<Record> and(DBVector<Record> FirstSet, DBVector<Record> SecondSet) {
-        HashSet<Record> FirstSetHashTable = new HashSet<Record>();
-        DBVector<Record> result = new DBVector<Record>();
-
-        for (Record record : FirstSet) FirstSetHashTable.add(record);
-        for (Record record : SecondSet) if (FirstSetHashTable.contains(record)) result.add(record);
         return result;
     }
 
-    public static DBVector<Record> or(DBVector<Record> FirstSet, DBVector<Record> SecondSet) {
-        HashSet<Record> resultHashSet = new HashSet<Record>();
-        DBVector<Record> result = new DBVector<Record>();
-
-        for (Record record : FirstSet) resultHashSet.add(record);
-        for (Record record : SecondSet) resultHashSet.add(record);
-        for (Record record : resultHashSet) result.add(record);
-
-        return result;
+    public static DBVector<Record> or(DBVector<Record> firstSet, DBVector<Record> secondSet) {
+        java.util.LinkedHashSet<Record> unique = new java.util.LinkedHashSet<>(firstSet);
+        unique.addAll(secondSet);
+        return new DBVector<>(unique);
     }
 
-    public static DBVector<Record> xor(DBVector<Record> FirstSet, DBVector<Record> SecondSet) {
-        HashSet<Record> resultHashSet = new HashSet<Record>();
-        DBVector<Record> result = new DBVector<Record>();
-
-        for (Record record : FirstSet) resultHashSet.add(record);
-        for (Record record : SecondSet) {
-            if (resultHashSet.contains(record)) resultHashSet.remove(record);
-            else resultHashSet.add(record);
+    public static DBVector<Record> xor(DBVector<Record> firstSet, DBVector<Record> secondSet) {
+        java.util.LinkedHashSet<Record> result = new java.util.LinkedHashSet<>(firstSet);
+        for (Record record : secondSet) {
+            if (!result.remove(record)) {
+                result.add(record);
+            }
         }
-        for (Record record : resultHashSet) result.add(record);
-
-        return result;
-    }
-
-
-    public void rearrangeQueries3(SQLTerm[] sqlTermArr, String[] operators) {
-        ArrayList<int[]> andingWindows = new ArrayList<>();
-
-        int start = 0;
-        for (int i = 0; i < operators.length; i++) {
-            if (!operators[i].equals("AND")) {
-                int[] a = {start, i};
-                andingWindows.add(a);
-                start = i + 1;
-            }
-
-            if (operators[i].equals("AND") && i == operators.length - 1) {
-                int[] a = new int[2];
-                a = new int[]{start, i + 1};
-                andingWindows.add(a);
-                start = i + 1;
-            }
-
-            for (int[] arr : andingWindows) {
-                this.rearrangeQueries3helper(sqlTermArr, arr[0], arr[1]);
-            }
-
-        }
-    }
-
-    public void rearrangeQueries3helper(SQLTerm[] sqlTermArr, int start, int end) {
-        if (end - start <= 2) return;
-        String[][] indicesColumns = new String[this.getTableIndices().size()][3];
-
-        int f = 0;
-        for (Map.Entry<String, Node> m : this.getTableIndices().entrySet()) {
-            String[] indexCols = m.getKey().split(",");
-            indicesColumns[f] = indexCols;
-            f++;
-        }
-
-        for (String[] indexCols : indicesColumns) {
-            LinkedList<SQLTerm> dimXTerms = new LinkedList<SQLTerm>();
-            LinkedList<SQLTerm> dimYTerms = new LinkedList<SQLTerm>();
-            LinkedList<SQLTerm> dimZTerms = new LinkedList<SQLTerm>();
-            LinkedList<SQLTerm> otherTerms = new LinkedList<SQLTerm>();
-            for (int i = start; i <= end; i++) {
-                if (sqlTermArr[i]._strColumnName.equals(indexCols[0])) dimXTerms.add(sqlTermArr[i]);
-                else if (sqlTermArr[i]._strColumnName.equals(indexCols[1])) dimYTerms.add(sqlTermArr[i]);
-                else if (sqlTermArr[i]._strColumnName.equals(indexCols[2])) dimZTerms.add(sqlTermArr[i]);
-                else otherTerms.add(sqlTermArr[i]);
-            }
-
-
-            while (dimXTerms.size() > 0 || dimYTerms.size() > 0 || dimZTerms.size() > 0) {
-                if (dimXTerms.size() > 0) {
-                    sqlTermArr[start] = dimXTerms.removeFirst();
-                    start++;
-                }
-                if (dimYTerms.size() > 0) {
-                    sqlTermArr[start] = dimYTerms.removeFirst();
-                    start++;
-                }
-                if (dimZTerms.size() > 0) {
-                    sqlTermArr[start] = dimZTerms.removeFirst();
-                    start++;
-                }
-            }
-
-            int starttemp = start;
-            while (!otherTerms.isEmpty()) {
-                sqlTermArr[starttemp] = otherTerms.removeFirst();
-                starttemp++;
-            }
-
-        }
-
-
-    }
-
-    public static void main(String[] args) {
-        SQLTerm query1 = new SQLTerm();
-        query1._strColumnName = "col1";
-        SQLTerm query2 = new SQLTerm();
-        query2._strColumnName = "col2";
-        SQLTerm query3 = new SQLTerm();
-        query3._strColumnName = "col3";
-        SQLTerm query4 = new SQLTerm();
-        query4._strColumnName = "col4";
-        SQLTerm query5 = new SQLTerm();
-        query5._strColumnName = "col5";
-        SQLTerm query6 = new SQLTerm();
-        query6._strColumnName = "col6";
-        SQLTerm query7 = new SQLTerm();
-        query7._strColumnName = "col7";
-        SQLTerm query8 = new SQLTerm();
-        query8._strColumnName = "col8";
-        SQLTerm query9 = new SQLTerm();
-        query9._strColumnName = "col9";
-        SQLTerm query10 = new SQLTerm();
-        query10._strColumnName = "col10";
-
-
-        String[] operators = new String[]{"AND", "AND", "OR", "AND", "AND", "AND", "AND", "AND", "AND"};
-
-        SQLTerm[] queries = new SQLTerm[]{query1, query2, query3, query4, query5, query6, query7, query8, query9, query10};
+        return new DBVector<>(result);
     }
 }

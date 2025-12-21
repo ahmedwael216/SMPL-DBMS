@@ -1,98 +1,103 @@
 package DB;
 
+import DB.storage.PageStore;
+import DB.storage.TableLayout;
+
 import java.io.IOException;
 import java.text.ParseException;
 
-public class OctTreeIndexSearch extends SearchStrategy{
-    public static DBVector<Record> Search (SQLTerm[] queries, String[] keys, Node indexRoot) throws DBAppException, IOException, ParseException, ClassNotFoundException {
-        SQLTerm firstQuery = queries[0];
-        SQLTerm secondQuery = queries[0];
-        SQLTerm thirdQuery = queries[0];
-
-        Comparable minX = null, maxX=null, minY=null, maxY=null, minZ=null, maxZ=null;
-        boolean[] includeLRX = setMinMaxQuery(firstQuery, minX, maxX);
-        boolean[] includeLRY = setMinMaxQuery(secondQuery, minY, maxY);
-        boolean[] includeLRZ = setMinMaxQuery(thirdQuery, minZ, maxZ);
-
-        Table table = DBApp.getTable(firstQuery._strTableName);
-
-        DimRange xRange = new DimRange(minX, maxX);
-        DimRange yRange = new DimRange(minY, maxY);
-        DimRange zRange = new DimRange(minZ, maxZ);
-
-        DBVector<Integer> pageIndices = indexRoot.search(xRange, yRange, zRange, includeLRX[0], includeLRY[0], includeLRZ[0], includeLRX[1],includeLRY[1], includeLRZ[1]);
-
-        DBVector<Record> searchResult = getPageRecords(pageIndices, firstQuery._strTableName, queries,keys);
-
-        return searchResult;
+public class OctTreeIndexSearch extends SearchStrategy {
+    public static DBVector<Record> Search(SQLTerm[] queries, String[] keys, Node indexRoot)
+            throws DBAppException, IOException, ParseException, ClassNotFoundException {
+        Table table = DBApp.getTable(queries[0]._strTableName);
+        PageStore store = new PageStore(new TableLayout(DBApp.currentDBFile));
+        return Search(queries, table, indexRoot, store);
     }
 
-    public static  DBVector<Record> getPageRecords(DBVector<Integer> pageIndeces, String strTableName, SQLTerm[] queries, String[] keys) throws IOException, ClassNotFoundException {
+    public static DBVector<Record> Search(SQLTerm[] queries, Table table, Node indexRoot, PageStore store)
+            throws DBAppException, IOException, ClassNotFoundException {
+        SQLTerm firstQuery = queries[0];
+        SQLTerm secondQuery = queries[1];
+        SQLTerm thirdQuery = queries[2];
 
-        DBVector<Record> result = new DBVector<>();
-
-        for(int x : pageIndeces) {
-            TablePersistence tp = new TablePersistence();
-            Page p = tp.deserialize(x,strTableName);
-            DBVector<Record> records = p.getRecords();
-            for(Record record : records){
-                if(expressionEval(queries[0]._strOperator, (Comparable) record.getItem(getColIndex(keys,queries[0]._strColumnName)), (Comparable) queries[0]._objValue) &&
-                        expressionEval(queries[1]._strOperator, (Comparable) record.getItem(getColIndex(keys,queries[1]._strColumnName)), (Comparable) queries[1]._objValue) &&
-                        expressionEval(queries[2]._strOperator, (Comparable) record.getItem(getColIndex(keys,queries[2]._strColumnName)), (Comparable) queries[2]._objValue)
-                )
-                    result.add(record);
-            }
-
+        Bound xBound = boundFor(firstQuery, table);
+        Bound yBound = boundFor(secondQuery, table);
+        Bound zBound = boundFor(thirdQuery, table);
+        if (xBound == null || yBound == null || zBound == null) {
+            return new DBVector<>();
         }
 
+        DimRange xRange = new DimRange(xBound.min, xBound.max);
+        DimRange yRange = new DimRange(yBound.min, yBound.max);
+        DimRange zRange = new DimRange(zBound.min, zBound.max);
+
+        DBVector<Integer> pageIndices = indexRoot.search(xRange, yRange, zRange,
+                xBound.includeLeft, yBound.includeLeft, zBound.includeLeft,
+                xBound.includeRight, yBound.includeRight, zBound.includeRight);
+
+        return getPageRecords(pageIndices, table, queries, store);
+    }
+
+    private static class Bound {
+        final Comparable<?> min;
+        final Comparable<?> max;
+        final boolean includeLeft;
+        final boolean includeRight;
+
+        Bound(Comparable<?> min, Comparable<?> max, boolean includeLeft, boolean includeRight) {
+            this.min = min;
+            this.max = max;
+            this.includeLeft = includeLeft;
+            this.includeRight = includeRight;
+        }
+    }
+
+    private static Bound boundFor(SQLTerm query, Table table) throws DBAppException, IOException {
+        String column = query.getColumnName();
+        Comparable<?>[] minMax = Table.getMinMaxComparable(column, table);
+        Comparable<?> columnMin = minMax[0];
+        Comparable<?> columnMax = minMax[1];
+        @SuppressWarnings("unchecked")
+        Comparable<Object> value = (Comparable<Object>) query.getValue();
+        if (value == null) {
+            return null;
+        }
+        switch (query.getOperator()) {
+            case "=":
+                return new Bound(value, value, true, true);
+            case ">":
+                return new Bound(value, columnMax, false, true);
+            case ">=":
+                return new Bound(value, columnMax, true, true);
+            case "<":
+                return new Bound(columnMin, value, true, false);
+            case "<=":
+                return new Bound(columnMin, value, true, true);
+            default:
+                return null;
+        }
+    }
+
+    public static DBVector<Record> getPageRecords(DBVector<Integer> pageIndices, Table table,
+                                                  SQLTerm[] queries, PageStore store)
+            throws IOException, ClassNotFoundException {
+        DBVector<Record> result = new DBVector<>();
+        String[] keys = table.getKeys();
+        for (int pageIndex : pageIndices) {
+            Page page = store.deserialize(table.getName(), pageIndex);
+            for (Record record : page.getRecords()) {
+                boolean matchesAll = true;
+                for (SQLTerm query : queries) {
+                    if (!matches(query, record, keys)) {
+                        matchesAll = false;
+                        break;
+                    }
+                }
+                if (matchesAll) {
+                    result.add(record);
+                }
+            }
+        }
         return result;
     }
-
-    public static boolean[] setMinMaxQuery(SQLTerm query, Comparable min, Comparable max) throws IOException, ClassNotFoundException, ParseException, DBAppException {
-
-        Comparable[] minMax = new Comparable[2];
-
-        Table table = DBApp.getTable(query._strTableName);
-
-        String colName = query._strColumnName;
-
-        minMax = Table.getMinMaxComparable(colName,table);
-
-        min = minMax[0];
-        max = minMax[1];
-
-        boolean includeL = false, includeR = false;
-
-        switch (query._strOperator){
-            case "=": {
-                includeL = true;
-                includeR = true;
-                min = (Comparable) query._objValue;
-                max = (Comparable) query._objValue;
-            };break;
-            case ">": {
-                includeL = false;
-                includeR = true;
-                min = (Comparable) query._objValue;
-            };break;
-            case ">=": {
-                includeL = true;
-                includeR = true;
-                min = (Comparable) query._objValue;
-            };break;
-            case  "<": {
-                includeL = true;
-                includeR = false;
-                max = (Comparable) query._objValue;
-            }break;
-            case "<=":{
-                includeL = true;
-                includeR = true;
-                max = (Comparable) query._objValue;
-            };break;
-        }
-
-        return new boolean[] {includeL, includeR};
-    }
-
 }
